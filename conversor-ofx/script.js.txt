@@ -1,0 +1,87 @@
+document.addEventListener('DOMContentLoaded', () => {
+    const pdfFileInput = document.getElementById('pdfFile');
+    const fileNameSpan = document.getElementById('fileName');
+    const convertButton = document.getElementById('convertButton');
+    const messageDiv = document.getElementById('message');
+    const downloadLinkContainer = document.getElementById('downloadLinkContainer');
+
+    // Quando você escolhe um arquivo, mostra o nome dele
+    pdfFileInput.addEventListener('change', (event) => {
+        const file = event.target.files;
+        if (file) {
+            fileNameSpan.textContent = file.name;
+            messageDiv.style.display = 'none'; // Esconde mensagens anteriores
+            downloadLinkContainer.innerHTML = ''; // Limpa links de download anteriores
+        } else {
+            fileNameSpan.textContent = 'Nenhum arquivo escolhido';
+        }
+    });
+
+    // Quando você clica no botão "Converter"
+    convertButton.addEventListener('click', async () => {
+        const file = pdfFileInput.files;
+
+        // 1. Verifica se um arquivo foi escolhido
+        if (!file) {
+            showMessage('Por favor, escolha um arquivo PDF primeiro!', 'error');
+            return;
+        }
+
+        // 2. Verifica se é um PDF
+        if (file.type!== 'application/pdf') {
+            showMessage('Apenas arquivos PDF são permitidos!', 'error');
+            return;
+        }
+
+        showMessage('Convertendo seu PDF... Por favor, aguarde!', 'info');
+        convertButton.disabled = true; // Desabilita o botão para evitar cliques múltiplos
+
+        // 3. Prepara o arquivo para enviar
+        const formData = new FormData();
+        formData.append('file', file); // 'file' é o nome que o backend espera
+
+        try {
+            // 4. Envia o arquivo para o "Cozinheiro Secreto" (nosso backend)
+            const response = await fetch('/api/converter-pdf-para-ofx', {
+                method: 'POST',
+                body: formData,
+            });
+            // [3, 4]
+
+            // 5. Verifica se a conversão deu certo
+            if (response.ok) {
+                // Se deu certo, o backend nos envia o arquivo OFX
+                const blob = await response.blob(); // Pega o arquivo como um "blob"
+                const url = URL.createObjectURL(blob); // Cria um link temporário para o arquivo
+                const filename = file.name.replace('.pdf', '.ofx'); // Muda a extensão para.ofx
+
+                // 6. Mostra o link para baixar o arquivo OFX
+                downloadLinkContainer.innerHTML = `
+                    <a href="${url}" download="${filename}" class="download-link">
+                        Baixar seu arquivo OFX (${filename})
+                    </a>
+                `;
+                showMessage('Conversão concluída com sucesso! Baixe seu arquivo OFX.', 'success');
+            } else {
+                // Se deu erro, tenta ler a mensagem de erro do backend
+                const errorText = await response.text();
+                showMessage(`Erro na conversão: ${errorText |
+
+| 'Algo deu errado.'}`, 'error');
+            }
+        } catch (error) {
+            // Se algo deu muito errado (ex: internet caiu)
+            showMessage(`Ocorreu um erro ao conectar com o servidor: ${error.message}`, 'error');
+            console.error('Erro na requisição:', error);
+        } finally {
+            convertButton.disabled = false; // Habilita o botão novamente
+        }
+    });
+
+    // Função para mostrar mensagens na tela
+    function showMessage(text, type) {
+        messageDiv.textContent = text;
+        messageDiv.className = `message ${type}`; // Adiciona a classe de sucesso/erro
+        messageDiv.style.display = 'block'; // Mostra a mensagem
+    }
+});

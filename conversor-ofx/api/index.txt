@@ -1,0 +1,204 @@
+from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi.responses import Response
+import shutil
+import os
+from pathlib import Path
+from io import BytesIO
+import pandas as pd
+from ofxtools.models import *
+from ofxtools.utils import UTC
+from decimal import Decimal
+from datetime import datetime
+import xml.etree.ElementTree as ET
+from ofxtools.header import make_header
+import pdfplumber # Para extrair dados do PDF
+
+app = FastAPI(title="Conversor de PDF para OFX")
+
+# O Vercel permite escrever arquivos temporários na pasta /tmp/
+UPLOAD_DIR = Path("/tmp/uploads")
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+# --- Funções de Extração de PDF (Simplificadas para o exemplo) ---
+# Em um projeto real, você usaria a lógica mais robusta do relatório de pesquisa.
+# Para PDFs digitalizados, você precisaria integrar OCRmyPDF aqui.
+
+def process_pdf_simple(pdf_path: Path) -> list:
+    """
+    Função simplificada para extrair dados de um PDF.
+    Em um cenário real, esta função seria muito mais complexa
+    para lidar com diferentes layouts de extratos bancários e OCR.
+    """
+    extracted_transactions =
+    try:
+        with pdfplumber.open(pdf_path) as pdf:
+            for page in pdf.pages:
+                # Tenta extrair tabelas primeiro
+                for table in page.find_tables():
+                    df = pd.DataFrame(table.extract())
+                    if not df.empty:
+                        # Supondo que a primeira linha é o cabeçalho
+                        df.columns = df.iloc
+                        df = df[1:] # Remove a linha do cabeçalho dos dados
+                        # Tenta encontrar colunas comuns em extratos
+                        # Adapte isso para o layout do seu extrato!
+                        for index, row in df.iterrows():
+                            date_str = None
+                            amount_str = None
+                            description_str = None
+
+                            # Exemplo de como você pode tentar mapear colunas
+                            # Isso é MUITO dependente do seu PDF.
+                            # Você precisaria de regras mais inteligentes aqui.
+                            if 'Data' in row and 'Valor' in row and 'Descrição' in row:
+                                date_str = row
+                                amount_str = row['Valor']
+                                description_str = row
+                            elif 'Date' in row and 'Amount' in row and 'Description' in row:
+                                date_str = row
+                                amount_str = row['Amount']
+                                description_str = row
+                            # Adicione mais condições para outros layouts de PDF
+
+                            if date_str and amount_str and description_str:
+                                try:
+                                    # Limpa e converte a data
+                                    # Ex: "01/01/2023" ou "Jan 01, 2023"
+                                    # Para este exemplo, assumimos DD/MM/YYYY ou MM/DD/YYYY
+                                    # Você pode precisar de mais formatos
+                                    if '/' in date_str:
+                                        date_obj = datetime.strptime(date_str, '%d/%m/%Y')
+                                    else: # Tenta outro formato comum
+                                        date_obj = datetime.strptime(date_str, '%Y-%m-%d')
+
+                                    # Limpa e converte o valor (remove R$, pontos, vírgulas)
+                                    amount_cleaned = amount_str.replace('R$', '').replace('.', '').replace(',', '.').strip()
+                                    amount = Decimal(amount_cleaned)
+
+                                    extracted_transactions.append({
+                                        'date': date_obj,
+                                        'amount': amount,
+                                        'description': description_str
+                                    })
+                                except (ValueError, TypeError) as e:
+                                    print(f"Erro ao processar linha da tabela: {row}. Erro: {e}")
+                                    continue # Pula para a próxima linha se houver erro de conversão
+
+                # Se não houver tabelas ou para texto fora das tabelas,
+                # você pode tentar extrair texto bruto e usar regex.
+                # Isso é ainda mais complexo e não será detalhado aqui.
+                # text = page.extract_text()
+                # print(f"Texto da página: {text[:200]}...") # Apenas para depuração
+    except Exception as e:
+        print(f"Erro ao extrair dados do PDF: {e}")
+        raise HTTPException(status_code=500, detail=f"Erro ao extrair dados do PDF: {e}")
+
+    return extracted_transactions
+
+# --- Função de Geração de OFX ---
+def generate_ofx(transactions_data: list) -> str:
+    """
+    Gera o conteúdo de um arquivo OFX a partir de dados de transações.
+    """
+    if not transactions_data:
+        raise ValueError("Nenhum dado de transação para gerar OFX.")
+
+    # Exemplo de dados da conta (você precisaria obter isso do usuário ou do PDF)
+    # Para este exemplo, são valores fixos.
+    bank_id = '123456789'
+    account_id = '987654321'
+    account_type = 'CHECKING'
+    currency = 'BRL' # Moeda padrão para o Brasil
+
+    # Construir objetos STMTTRN
+    stmttrns =
+    for t in transactions_data:
+        dtposted = t['date'].replace(tzinfo=UTC) # Data da transação
+        trnamt = t['amount'] # Valor da transação
+        name = t['description'] # Descrição
+
+        # TRNTYPE é opcional, mas útil. Pode ser inferido ou fixo.
+        # Para simplificar, usamos 'OTHER'
+        stmttrns.append(STMTTRN(trntype='OTHER', dtposted=dtposted, trnamt=trnamt, name=name))
+
+    # Construir BANKTRANLIST
+    # As datas de início e fim podem ser as da primeira e última transação
+    dtstart = transactions_data['date'].replace(tzinfo=UTC)
+    dtend = transactions_data[-1]['date'].replace(tzinfo=UTC)
+    banktranlist = BANKTRANLIST(dtstart=dtstart, dtend=dtend, stmttrn=stmttrns)
+
+    # Construir BANKACCTFROM
+    acctfrom = BANKACCTFROM(bankid=bank_id, acctid=account_id, accttype=account_type)
+
+    # Construir LEDGERBAL (saldo final, pode ser fictício se não extraído do PDF)
+    # Para um extrato real, você extrairia o saldo final do PDF.
+    # Aqui, usamos um valor de exemplo e a data da última transação.
+    ledgerbal = LEDGERBAL(balamt=Decimal('0.00'), dtasof=transactions_data[-1]['date'].replace(tzinfo=UTC))
+
+    # Construir STMTRS
+    stmtrs = STMTRS(curdef=currency, bankacctfrom=acctfrom, banktranlist=banktranlist, ledgerbal=ledgerbal)
+
+    # Construir STMTTRNRS
+    status = STATUS(code=0, severity='INFO')
+    stmttrnrs = STMTTRNRS(trnuid='unique_id_here', status=status, stmtrs=stmtrs)
+
+    # Construir BANKMSGSRSV1
+    bankmsgsrs = BANKMSGSRSV1(stmttrnrs)
+
+    # Construir SIGNONMSGSRSV1 (mínimo para importação de arquivo)
+    sonrs = SONRS(status=status, dtserver=datetime.now(UTC), language='POR') # Idioma Português
+    signonmsgs = SIGNONMSGSRSV1(sonrs=sonrs)
+
+    # Construir o objeto OFX raiz
+    ofx_body = OFX(signonmsgsrsv1=signonmsgs, bankmsgsrsv1=bankmsgsrs)
+
+    # Serializar para XML
+    root_etree = ofx_body.to_etree()
+    message_body = ET.tostring(root_etree, encoding='UTF-8', xml_declaration=False).decode()
+
+    # Gerar cabeçalho OFX
+    header = str(make_header(version=220)) # Versão 220 é XML
+
+    # Conteúdo OFX final
+    ofx_content = header + message_body
+    return ofx_content
+
+# --- Endpoint da API ---
+@app.post("/converter-pdf-para-ofx/")
+async def convert_pdf_to_ofx(file: UploadFile = File(...)):
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Apenas arquivos PDF são permitidos.")
+
+    # Salva o arquivo PDF temporariamente na pasta /tmp/
+    # O Vercel permite escrever em /tmp/ [8]
+    temp_pdf_path = UPLOAD_DIR / file.filename
+    try:
+        with open(temp_pdf_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        # 1. Extrai os dados do PDF
+        extracted_data = process_pdf_simple(temp_pdf_path)
+        if not extracted_data:
+            raise HTTPException(status_code=400, detail="Não foi possível extrair transações do PDF. O layout pode ser muito complexo ou o PDF está vazio.")
+
+        # 2. Gera o conteúdo OFX
+        ofx_content = generate_ofx(extracted_data)
+
+        # 3. Retorna o arquivo OFX para o navegador
+        return Response(
+            content=ofx_content,
+            media_type="application/x-ofx", # Tipo padrão para OFX [9]
+            headers={"Content-Disposition": f"attachment; filename=\"{Path(file.filename).stem}.ofx\""}
+        )
+
+    except Exception as e:
+        # Garante que o arquivo temporário seja limpo mesmo se houver um erro
+        if os.path.exists(temp_pdf_path):
+            os.remove(temp_pdf_path)
+        raise HTTPException(status_code=500, detail=f"Falha no processamento do arquivo: {e}")
+    finally:
+        # Garante que o arquivo de upload seja fechado
+        await file.close()
+        # Limpa o arquivo temporário após o uso
+        if os.path.exists(temp_pdf_path):
+            os.remove(temp_pdf_path)

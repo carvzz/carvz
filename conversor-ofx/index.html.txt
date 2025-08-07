@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mágico de PDF para OFX</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <h1>Transforme seu PDF em OFX!</h1>
+        <p>Escolha um arquivo PDF do seu extrato bancário e eu o transformarei em um arquivo OFX para você.</p>
+
+        <div class="upload-box">
+            <input type="file" id="pdfFile" accept=".pdf">
+            <label for="pdfFile" class="custom-file-upload">
+                Escolher PDF
+            </label>
+            <span id="fileName">Nenhum arquivo escolhido</span>
+        </div>
+
+        <button id="convertButton">Converter para OFX</button>
+
+        <div id="message" class="message"></div>
+        <div id="downloadLinkContainer" class="download-container">
+            </div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
