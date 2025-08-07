@@ -1,0 +1,1 @@
+/* JavaScript removido por brevidade */
